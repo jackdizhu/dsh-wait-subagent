@@ -1,9 +1,10 @@
 /**
- * dsh-wait-subagent — plain-Node unit tests for lib/delegate/write-scope.js.
+ * dsh-wait-subagent — plain-Node unit tests for lib/delegate/write-scope.js
+ * (the built counterpart of src/delegate/write-scope.ts).
  *
  * These tests import no host package: they load the pure scope helpers straight
- * from the repository and assert the canonical-form contract plus the FIFO
- * arbitration queue. Run with `node scripts/test-write-scope.mjs`.
+ * from the built module and assert the canonical-form contract plus the FIFO
+ * arbitration queue. Run with `node tests/write-scope.test.mjs`.
  *
  * Output contract: a final `PASS=<n> FAIL=<m>` line; exit 0 when everything
  * passed and exit 1 when anything failed. The queued-acquire test is wrapped

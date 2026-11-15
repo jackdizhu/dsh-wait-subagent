@@ -1,28 +1,43 @@
 #!/usr/bin/env node
 /**
- * dsh-wait-subagent v1.3 acceptance checks (no test framework, node >= 22).
+ * dsh-wait-subagent v1.5 acceptance checks (no test framework, node >= 22).
  *
- * Run: node scripts/verify.mjs   (exit code 0 = all checks pass)
+ * Run: node tests/verify.mjs   (exit code 0 = all checks pass)
  *
- * Covers:
- *   1. Static assertions across every .js file under lib/ (recursive) plus
- *      package.json, README.md, README.zh-CN.md:
+ * Sources live in src/ (TypeScript) and build to lib/ via `npm run build`;
+ * these checks scan BOTH layers:
+ *
+ *   1. Static assertions across every .ts file under src/ (recursive), every
+ *      .js file under lib/ (recursive), plus package.json, README.md,
+ *      README.zh-CN.md:
  *        - no legacy tool names (get_subagent_status's pre-rename spelling,
  *          wait_any_subagent) anywhere;
- *        - all five tool names present somewhere in lib/ (directory-
- *          level existence, files may divide the mentions) and, per file,
- *          in package.json / README.md / README.zh-CN.md.
- *   1b. Line budget: every lib/ .js file is <= 400 lines (per-file counts
- *       are printed).
- *   2. package.json parses and version === "1.3.0".
+ *        - all five tool names present somewhere in src/ AND in lib/ as a
+ *          whole (directory-level existence, files may divide the mentions)
+ *          and, per file, in package.json / README.md / README.zh-CN.md;
+ *        - NO machine-local absolute paths (drive letters, user dirs) in
+ *          src/, lib/, .agent-presets/, cordis.patch.yml, package.json —
+ *          the package must install and run identically on other machines.
+ *   1b. Line budget: every src/ .ts file and lib/ .js file is <= 400 lines.
+ *   2. package.json: version "1.5.0", typescript + @types/node are dev-only,
+ *      `files` ships .agent-presets, and the DEFECT-02 peer-deps guard.
+ *   2b. .agent-presets: guard-turn-close.md and dispatch-rules.md exist and
+ *      are non-empty; the guard file carries the 【回合收尾守卫】 text; the
+ *      rules file carries the core dispatch constraints.
+ *   2c. presets loader: lib/presets.js reads .agent-presets/ relative to the
+ *      compiled module and falls back cleanly on a missing file.
  *   3. Dynamic import of lib/index.js: name / inject / apply exports.
  *   4. Mock functional tests through the real defineTool pipeline
  *      (wait_every_subagent settled / timeout / pre-settled,
  *       wait_some_subagent first-of-N, unknown-id rejection,
  *       get_subagent_status running/settled,
  *       send_to_subagent steer/followup/foreign-id/already-settled/
- *       feature-detection/empty-message) — these assert behavior, so
- *       the multi-file split must keep them passing unchanged.
+ *       feature-detection/empty-message) — these assert behavior, so the
+ *      TS migration must keep them passing unchanged.
+ *   5. Source-level module contract: the task-scheduler modules exist under
+ *      src/ with their expected exports, and their built counterparts exist
+ *      under lib/.
+ *   6. Functional: write-scope arbitration + config resolution (built lib/).
  *
  * If @deepseek-ai/dsh-tools fails to resolve, runs `npm install` in the
  * project root once, then retries the import.
@@ -155,6 +170,15 @@ function lineCount(text) {
   return lines.length;
 }
 
+/** Every .ts file under src/, recursive, as slash-separated repo-relative paths. */
+function collectSrcTsFiles() {
+  const srcDir = path.join(root, "src");
+  return readdirSync(srcDir, { recursive: true })
+    .filter((rel) => rel.endsWith(".ts") && statSync(path.join(srcDir, rel)).isFile())
+    .map((rel) => `src/${rel.split(path.sep).join("/")}`)
+    .sort();
+}
+
 /** Every .js file under lib/, recursive, as slash-separated repo-relative paths. */
 function collectLibJsFiles() {
   const libDir = path.join(root, "lib");
@@ -170,13 +194,14 @@ function collectLibJsFiles() {
 
 async function main() {
   // -- 1. Static assertions -------------------------------------------------
-  // Scan scope: every .js file under lib/ (recursive) + package.json +
-  // README.md + README.zh-CN.md. Legacy names must appear nowhere; the four
-  // new tool names must exist somewhere in lib/ as a whole (the split may
-  // distribute mentions across files), and still per-file in package.json
-  // and the two READMEs.
+  // Scan scope: every .ts file under src/ + every .js file under lib/
+  // (both recursive) + package.json + README.md + README.zh-CN.md. Legacy
+  // names must appear nowhere; the five tool names must exist somewhere in
+  // src/ and somewhere in lib/ as a whole, and per-file in package.json and
+  // the two READMEs.
+  const srcTsFiles = collectSrcTsFiles();
   const libJsFiles = collectLibJsFiles();
-  const scannedFiles = [...libJsFiles, "package.json", "README.md", "README.zh-CN.md"];
+  const scannedFiles = [...srcTsFiles, ...libJsFiles, "package.json", "README.md", "README.zh-CN.md"];
   const texts = new Map(
     scannedFiles.map((f) => [f, readFileSync(path.join(root, ...f.split("/")), "utf8")]),
   );
@@ -198,6 +223,13 @@ async function main() {
     }
   }
 
+  const srcCombined = srcTsFiles.map((f) => texts.get(f)).join("\n");
+  for (const tool of newTools) {
+    await check(`static: src/ (whole directory) mentions "${tool}"`, () => {
+      assert(srcCombined.includes(tool), `"${tool}" missing from the entire src/ directory`);
+    });
+  }
+
   const libCombined = libJsFiles.map((f) => texts.get(f)).join("\n");
   for (const tool of newTools) {
     await check(`static: lib/ (whole directory) mentions "${tool}"`, () => {
@@ -205,8 +237,8 @@ async function main() {
     });
   }
 
-  const nonLibFiles = scannedFiles.filter((f) => !f.startsWith("lib/"));
-  for (const file of nonLibFiles) {
+  const nonSourceFiles = scannedFiles.filter((f) => !f.startsWith("src/") && !f.startsWith("lib/"));
+  for (const file of nonSourceFiles) {
     for (const tool of newTools) {
       await check(`static: ${file} mentions "${tool}"`, () => {
         assert(texts.get(file).includes(tool), `"${tool}" missing from ${file}`);
@@ -214,8 +246,38 @@ async function main() {
     }
   }
 
-  // -- 1b. lib/ line budget (multi-file split) ------------------------------
-  for (const file of libJsFiles) {
+  // -- 1a. No machine-local absolute paths -----------------------------------
+  // The package must be machine-independent: a checkout, an npm install, or
+  // a linked profile on ANY computer must behave identically. Drive-letter
+  // paths, this repo's parent dirs, and usernames are all forbidden in the
+  // shipped sources, presets, and packaging metadata.
+  const pathScanFiles = [
+    ...srcTsFiles,
+    ...libJsFiles,
+    ".agent-presets/guard-turn-close.md",
+    ".agent-presets/dispatch-rules.md",
+    "cordis.patch.yml",
+    "package.json",
+    "tsconfig.json",
+  ];
+  const pathPatterns = [
+    // Drive-letter paths only when not part of a URL scheme ("https://").
+    [/(?<![A-Za-z0-9])[A-Za-z]:[\\/]/, "drive-letter absolute path"],
+    [/global-user-data/i, "this machine's global-user-data directory"],
+    [/jackdizhu/i, "this machine's username"],
+  ];
+  for (const file of pathScanFiles) {
+    const text = readFileSync(path.join(root, ...file.split("/")), "utf8");
+    for (const [pattern, label] of pathPatterns) {
+      await check(`portable paths: ${file} has no ${label}`, () => {
+        const m = text.match(pattern);
+        assert(m === null, `${label} (${m?.[0]}) found in ${file}`);
+      });
+    }
+  }
+
+  // -- 1b. Line budget (per-file) --------------------------------------------
+  for (const file of [...srcTsFiles, ...libJsFiles]) {
     await check(`line count: ${file} <= 400 lines`, () => {
       const n = lineCount(texts.get(file));
       console.log(`      ${file}: ${n} lines`);
@@ -225,9 +287,27 @@ async function main() {
 
   // -- 2. package.json -------------------------------------------------------
   let pkg;
-  await check("package.json parses; version is valid semver", () => {
+  await check('package.json parses; version is "1.5.0"', () => {
     pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-    assert(/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(pkg.version), `version is ${JSON.stringify(pkg.version)}, expected valid semver`);
+    assert(pkg.version === "1.5.0", `version is ${JSON.stringify(pkg.version)}, expected "1.5.0"`);
+  });
+
+  await check("package.json ships .agent-presets in files", () => {
+    assert(
+      Array.isArray(pkg.files) && pkg.files.includes(".agent-presets"),
+      "files must include .agent-presets (the model-facing preset texts)",
+    );
+  });
+
+  await check("package.json devDependencies carry typescript + @types/node", () => {
+    assert(
+      pkg.devDependencies && typeof pkg.devDependencies.typescript === "string",
+      "typescript must be a devDependency (the build toolchain)",
+    );
+    assert(
+      pkg.devDependencies && typeof pkg.devDependencies["@types/node"] === "string",
+      "@types/node must be a devDependency (node built-ins used by src/)",
+    );
   });
 
   // DEFECT-02 guard, generalized: every peer-provided @deepseek-ai package
@@ -258,6 +338,58 @@ async function main() {
       );
     }
   });
+
+  // -- 2b. .agent-presets ------------------------------------------------------
+  const PRESET_FILES = [".agent-presets/guard-turn-close.md", ".agent-presets/dispatch-rules.md"];
+  for (const file of PRESET_FILES) {
+    await check(`preset exists and is non-empty: ${file}`, () => {
+      const p = path.join(root, ...file.split("/"));
+      assert(existsSync(p), `${file} is missing on disk`);
+      const text = readFileSync(p, "utf8").trim();
+      assert(text.length > 0, `${file} is empty`);
+    });
+  }
+
+  await check("preset guard-turn-close.md carries the 【回合收尾守卫】 correction text", () => {
+    const text = readFileSync(path.join(root, ".agent-presets", "guard-turn-close.md"), "utf8");
+    assert(text.includes("【回合收尾守卫】"), "the guard preset must carry the correction text header");
+    assert(text.includes("ask_user_question"), "the guard preset must restate the three-way close choice");
+  });
+
+  await check("preset dispatch-rules.md carries the core dispatch constraints", () => {
+    const text = readFileSync(path.join(root, ".agent-presets", "dispatch-rules.md"), "utf8");
+    for (const needle of ["dispatch_tasks", "write_scope", "send_to_subagent", "wait_"]) {
+      assert(text.includes(needle), `dispatch-rules.md must mention ${needle}`);
+    }
+  });
+
+  // -- 2c. presets loader (built lib/) -----------------------------------------
+  let presetsModule;
+  await check("import lib/presets.js: loadPresetText is a function", async () => {
+    presetsModule = await import(pathToFileURL(path.join(root, "lib", "presets.js")).href);
+    assert(
+      typeof presetsModule.loadPresetText === "function",
+      "presets.js must export loadPresetText as a function",
+    );
+  });
+
+  if (presetsModule) {
+    await check("loader: .agent-presets/guard-turn-close.md is read relative to lib/", () => {
+      const text = presetsModule.loadPresetText("guard-turn-close.md", "FALLBACK");
+      assert(
+        text.includes("【回合收尾守卫】"),
+        "loadPresetText must resolve the shipped preset file (got the fallback instead)",
+      );
+    });
+
+    await check("loader: a missing preset file falls back cleanly", () => {
+      const text = presetsModule.loadPresetText("definitely-not-shipped.md", "FALLBACK_TEXT");
+      assert(
+        text === "FALLBACK_TEXT",
+        "a missing preset file must degrade to the fallback text",
+      );
+    });
+  }
 
   // -- 3. Import the plugin ----------------------------------------------------
   let plugin;
@@ -493,129 +625,133 @@ async function main() {
   });
 
   // -- 5. Task-scheduler dispatch surface: presence, budgets, exports ----------
-  // New modules added by the dispatch/guard work. Presence first, then the
-  // per-file 400-line budget (mirrors §1b), then the literal exports each
-  // module must carry so a refactor cannot silently drop one.
+  // Modules added by the dispatch/guard work. Presence first (src/ sources
+  // AND their built lib/ counterparts), then the per-file 400-line budget
+  // (mirrors §1b), then the literal exports each module must carry so a
+  // refactor cannot silently drop one.
   const NEW_MODULES = [
-    "lib/config.js",
-    "lib/delegate/write-scope.js",
-    "lib/delegate/dispatch.js",
-    "lib/tools/dispatch.js",
-    "lib/guard/turn-close.js",
+    "config",
+    "delegate/write-scope",
+    "delegate/dispatch",
+    "tools/dispatch",
+    "guard/turn-close",
+    "presets",
   ];
 
-  for (const file of NEW_MODULES) {
-    await check(`new module exists: ${file}`, () => {
-      assert(existsSync(path.join(root, ...file.split("/"))), `${file} is missing on disk`);
+  for (const mod of NEW_MODULES) {
+    await check(`new module exists: src/${mod}.ts`, () => {
+      assert(existsSync(path.join(root, "src", ...mod.split("/")) + ".ts"), `src/${mod}.ts is missing on disk`);
+    });
+    await check(`built module exists: lib/${mod}.js`, () => {
+      assert(existsSync(path.join(root, "lib", ...mod.split("/")) + ".js"), `lib/${mod}.js is missing — run \`npm run build\``);
     });
   }
 
-  for (const file of NEW_MODULES) {
-    await check(`line count (new module): ${file} <= 400 lines`, () => {
-      const n = lineCount(readFileSync(path.join(root, ...file.split("/")), "utf8"));
-      console.log(`      ${file}: ${n} lines`);
-      assert(n <= 400, `${file} has ${n} lines — exceeds the 400-line cap`);
-    });
-  }
-
-  // lib/config.js — the resolved-config surface and its defaults.
-  await check('config.js exports: composedPresetId + resolveConfig', () => {
-    const text = texts.get("lib/config.js");
+  // src/config.ts — the resolved-config surface and its defaults.
+  await check('config.ts exports: composedPresetId + resolveConfig', () => {
+    const text = texts.get("src/config.ts");
     assert(
-      text.includes("export { composedPresetId, resolveConfig }") || text.includes("composedPresetId"),
-      "config.js must export composedPresetId (and resolveConfig)",
-    );
-    assert(text.includes("resolveConfig"), "config.js must mention resolveConfig");
-  });
-
-  await check('config.js defaults: execute.agentPreset "executor"', () => {
-    assert(texts.get("lib/config.js").includes('"executor"'), 'config.js defaults must name the "executor" preset');
-  });
-
-  await check('config.js defaults: execute.reasoningEffort "minimal"', () => {
-    assert(texts.get("lib/config.js").includes('"minimal"'), 'config.js defaults must set reasoningEffort "minimal"');
-  });
-
-  await check("config.js defaults: dispatch.concurrency 3", () => {
-    assert(texts.get("lib/config.js").includes("concurrency: 3"), "config.js defaults must set concurrency: 3");
-  });
-
-  await check("config.js validation messages carry the dsh-wait-subagent config: prefix", () => {
-    assert(
-      texts.get("lib/config.js").includes("dsh-wait-subagent config:"),
-      "config.js validation errors must be prefixed with `dsh-wait-subagent config:`",
+      text.includes("composedPresetId") && text.includes("resolveConfig"),
+      "config.ts must export composedPresetId and resolveConfig",
     );
   });
 
-  // lib/delegate/write-scope.js — normalization + prefix arbitration exports.
-  await check("write-scope.js exports: normalizeScope / scopesConflict / createScopeQueue", () => {
-    const text = texts.get("lib/delegate/write-scope.js");
+  await check('config.ts defaults: execute.agentPreset "executor"', () => {
+    assert(texts.get("src/config.ts").includes('"executor"'), 'config.ts defaults must name the "executor" preset');
+  });
+
+  await check('config.ts defaults: execute.reasoningEffort "minimal"', () => {
+    assert(texts.get("src/config.ts").includes('"minimal"'), 'config.ts defaults must set reasoningEffort "minimal"');
+  });
+
+  await check("config.ts defaults: dispatch.concurrency 3", () => {
+    assert(texts.get("src/config.ts").includes("concurrency: 3"), "config.ts defaults must set concurrency: 3");
+  });
+
+  await check("config.ts validation messages carry the dsh-wait-subagent config: prefix", () => {
+    assert(
+      texts.get("src/config.ts").includes("dsh-wait-subagent config:"),
+      "config.ts validation errors must be prefixed with `dsh-wait-subagent config:`",
+    );
+  });
+
+  // src/delegate/write-scope.ts — normalization + prefix arbitration exports.
+  await check("write-scope.ts exports: normalizeScope / scopesConflict / createScopeQueue", () => {
+    const text = texts.get("src/delegate/write-scope.ts");
     for (const [name, needle] of [
       ["normalizeScope", "export function normalizeScope"],
       ["scopesConflict", "export function scopesConflict"],
       ["createScopeQueue", "export function createScopeQueue"],
     ]) {
-      assert(text.includes(needle), `write-scope.js must export ${name} (looked for \`${needle}\`)`);
+      assert(text.includes(needle), `write-scope.ts must export ${name} (looked for \`${needle}\`)`);
     }
   });
 
-  // lib/delegate/dispatch.js — routing + dispatcher factory.
-  await check("dispatch.js exports: planRoute + createDispatcher", () => {
-    const text = texts.get("lib/delegate/dispatch.js");
-    assert(text.includes("export function planRoute"), "dispatch.js must export planRoute");
-    assert(text.includes("export function createDispatcher"), "dispatch.js must export createDispatcher");
+  // src/delegate/dispatch.ts — routing + dispatcher factory.
+  await check("dispatch.ts exports: planRoute + createDispatcher", () => {
+    const text = texts.get("src/delegate/dispatch.ts");
+    assert(text.includes("export function planRoute"), "dispatch.ts must export planRoute");
+    assert(text.includes("export function createDispatcher"), "dispatch.ts must export createDispatcher");
   });
 
-  await check('dispatch.js routes: agentPreset + reasoningEffort + delivery: "caller"', () => {
-    const text = texts.get("lib/delegate/dispatch.js");
-    assert(text.includes("agentPreset"), "dispatch.js must carry agentPreset through the execute route");
-    assert(text.includes("reasoningEffort"), "dispatch.js must carry reasoningEffort through the execute route");
-    assert(/delivery\s*:\s*"caller"/.test(text), 'dispatch.js must start children with delivery: "caller"');
+  await check('dispatch.ts routes: agentPreset + reasoningEffort + delivery: "caller"', () => {
+    const text = texts.get("src/delegate/dispatch.ts");
+    assert(text.includes("agentPreset"), "dispatch.ts must carry agentPreset through the execute route");
+    assert(text.includes("reasoningEffort"), "dispatch.ts must carry reasoningEffort through the execute route");
+    assert(/delivery\s*:\s*"caller"/.test(text), 'dispatch.ts must start children with delivery: "caller"');
   });
 
-  // lib/tools/dispatch.js — the tool definition itself.
-  await check('tools/dispatch.js defines name: "dispatch_tasks"', () => {
-    assert(texts.get("lib/tools/dispatch.js").includes('name: "dispatch_tasks"'), "dispatch tool must be named dispatch_tasks");
+  // src/tools/dispatch.ts — the tool definition itself.
+  await check('tools/dispatch.ts defines name: "dispatch_tasks"', () => {
+    assert(texts.get("src/tools/dispatch.ts").includes('name: "dispatch_tasks"'), "dispatch tool must be named dispatch_tasks");
   });
 
-  await check("tools/dispatch.js schema mentions write_scope", () => {
-    assert(texts.get("lib/tools/dispatch.js").includes("write_scope"), "dispatch tool args must expose write_scope");
+  await check("tools/dispatch.ts schema mentions write_scope", () => {
+    assert(texts.get("src/tools/dispatch.ts").includes("write_scope"), "dispatch tool args must expose write_scope");
   });
 
-  // lib/guard/turn-close.js — the guard's event + env + correction text.
-  await check("guard/turn-close.js listens on agent/turn-stopping", () => {
-    assert(texts.get("lib/guard/turn-close.js").includes("agent/turn-stopping"), "guard must subscribe to agent/turn-stopping");
+  // src/guard/turn-close.ts — the guard's event + env + correction text.
+  await check("guard/turn-close.ts listens on agent/turn-stopping", () => {
+    assert(texts.get("src/guard/turn-close.ts").includes("agent/turn-stopping"), "guard must subscribe to agent/turn-stopping");
   });
 
-  await check("guard/turn-close.js listens on agent/pre-step", () => {
-    assert(texts.get("lib/guard/turn-close.js").includes("agent/pre-step"), "guard must subscribe to agent/pre-step");
+  await check("guard/turn-close.ts listens on agent/pre-step", () => {
+    assert(texts.get("src/guard/turn-close.ts").includes("agent/pre-step"), "guard must subscribe to agent/pre-step");
   });
 
-  await check("guard/turn-close.js returns next() from the agent/pre-step waterfall", () => {
-    const text = texts.get("lib/guard/turn-close.js");
+  await check("guard/turn-close.ts returns next() from the agent/pre-step waterfall", () => {
+    const text = texts.get("src/guard/turn-close.ts");
     assert(/\(payload,\s*next\)\s*=>/.test(text), "pre-step listener must accept the next callback");
     assert(text.includes("return next();"), "a waterfall listener that does not own the decision must return next(), or decision.kind throws");
   });
 
-  await check("guard/turn-close.js honours DSH_TURN_CLOSE_GUARD", () => {
-    assert(texts.get("lib/guard/turn-close.js").includes("DSH_TURN_CLOSE_GUARD"), "guard must read DSH_TURN_CLOSE_GUARD");
+  await check("guard/turn-close.ts honours DSH_TURN_CLOSE_GUARD", () => {
+    assert(texts.get("src/guard/turn-close.ts").includes("DSH_TURN_CLOSE_GUARD"), "guard must read DSH_TURN_CLOSE_GUARD");
   });
 
-  await check("guard/turn-close.js carries the 【回合收尾守卫】 correction text", () => {
-    assert(texts.get("lib/guard/turn-close.js").includes("【回合收尾守卫】"), "guard must steer with the fixed correction text");
+  await check("guard/turn-close.ts carries the 【回合收尾守卫】 fallback correction text", () => {
+    assert(texts.get("src/guard/turn-close.ts").includes("【回合收尾守卫】"), "guard must fall back to the built-in correction text");
   });
 
-  // lib/index.js — wiring of every new module.
+  // src/presets.ts — relative-path resolution, never a machine-local path.
+  await check("presets.ts resolves .agent-presets via import.meta.url (no absolute paths)", () => {
+    const text = texts.get("src/presets.ts");
+    assert(text.includes("import.meta.url"), "the preset loader must resolve relative to the compiled module");
+    assert(text.includes(".agent-presets"), "the preset loader must name the .agent-presets directory");
+    assert(text.includes("fallback"), "the preset loader must degrade to a built-in fallback");
+  });
+
+  // src/index.ts — wiring of every new module.
   for (const needle of ["resolveConfig", "createDispatcher", "defineDispatchTool", "registerTurnCloseGuard", "composedPresetId"]) {
-    await check(`index.js wires ${needle}`, () => {
-      assert(texts.get("lib/index.js").includes(needle), `lib/index.js must reference ${needle}`);
+    await check(`index.ts wires ${needle}`, () => {
+      assert(texts.get("src/index.ts").includes(needle), `src/index.ts must reference ${needle}`);
     });
   }
 
   // Legacy wording must be gone: these two phrasings described the old
   // "effort is fixed by the host" behaviour and would contradict the new
   // route table.
-  for (const file of ["lib/guard/turn-close.js", "lib/index.js"]) {
+  for (const file of ["src/guard/turn-close.ts", "src/index.ts"]) {
     await check(`static: ${file} has no legacy effort wording`, () => {
       const text = texts.get(file);
       assert(!text.includes("default effort"), `${file} still contains "default effort"`);

@@ -210,13 +210,16 @@ dsh plugin --profile web add github:john-walks-slow/dsh-wait-subagent
 
 ## 本地开发
 
+源码是 TypeScript（`src/`），`tsc` 编译输出到 `lib/`（纯 ESM，多文件、不打包）。`lib/` 与 `.agent-presets/`（核心提示词与 rules）都随包发布并提交进 git，clone 后不构建也能直接被宿主加载。
+
 ```bash
 npm install
-npm run verify        # 运行 scripts/verify.mjs —— 静态断言 + mock 功能测试
-node scripts/test-write-scope.mjs   # 写作用域单元测试（打印 PASS=/FAIL=）
+npm run build         # tsc -p tsconfig.json —— src/*.ts → lib/*.js
+npm run test          # tests/verify.mjs（静态断言 + mock 功能测试）+ tests/write-scope.test.mjs
+npm run verify        # build + test 全链路
 ```
 
-就这些——`lib/` 是纯 ESM JavaScript，没有构建步骤。
+模型可见的核心文本外置在 `.agent-presets/`：`guard-turn-close.md`（回合收尾守卫纠正语，运行时按 `import.meta.url` 相对路径加载，缺失时回退到代码内同文）与 `dispatch-rules.md`(派发/投递/等待核心 rules 的最小集合)。仓库与发布包内不允许出现任何机器本地的绝对路径。
 
 ## 发新版
 

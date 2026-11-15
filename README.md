@@ -214,13 +214,16 @@ Restart your DSH instance after installing; the bundled `cordis.patch.yml` regis
 
 ## Local development
 
+Sources are TypeScript (`src/`); `tsc` compiles them to `lib/` (plain ESM, multi-file, no bundling). Both `lib/` and `.agent-presets/` (the core prompt & rules texts) are committed and shipped, so a fresh clone works for the host without building.
+
 ```bash
 npm install
-npm run verify        # runs scripts/verify.mjs — static + mock functional checks
-node scripts/test-write-scope.mjs   # write-scope unit tests (PASS=/FAIL=)
+npm run build         # tsc -p tsconfig.json — src/*.ts → lib/*.js
+npm run test          # tests/verify.mjs (static + mock functional checks) + tests/write-scope.test.mjs
+npm run verify        # build + test full chain
 ```
 
-That's it — `lib/` is plain ESM JavaScript; there is no build step.
+The model-facing core texts live in `.agent-presets/`: `guard-turn-close.md` (the turn-close guard correction, loaded at runtime relative to the compiled module via `import.meta.url`, with an identical in-code fallback) and `dispatch-rules.md` (the minimal core rules for dispatch/send/wait). Neither the repo nor the published package may contain any machine-local absolute path.
 
 ## Release a new version
 
