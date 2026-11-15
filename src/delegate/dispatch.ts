@@ -33,6 +33,8 @@
 import { randomUUID } from "node:crypto";
 
 import { createScopeQueue, normalizeScope } from "./write-scope.js";
+import { createExecutorFallback } from "./executor-fallback.js";
+import type { DispatchPlan } from "./executor-fallback.js";
 import type { ResolvedConfig } from "../config.js";
 import type { AgentLike, PluginContext } from "../types.js";
 
@@ -58,12 +60,8 @@ export interface DispatchRef {
   error?: string;
 }
 
-/** Route decision: which activation backend carries the task. */
-export interface DispatchPlan {
-  provider: string;
-  agentPreset: string | undefined;
-  agentOptions: Record<string, string> | undefined;
-}
+// Re-export the plan type: planRoute returns it, executor-fallback adjusts it.
+export type { DispatchPlan };
 
 /** Build one validation error with the module's fixed prefix. */
 function dispatchError(message: string): Error {
@@ -200,6 +198,8 @@ interface LaunchEntry {
   plan: DispatchPlan;
   childId: string;
   cwdFallback: string;
+  /** Final prompt text sent to the child (persona-prefixed when falling back). */
+  promptText: string;
   ref: DispatchRef;
   releaseAll: SlotRelease;
 }
@@ -212,6 +212,8 @@ interface LaunchEntry {
 export function createDispatcher(ctx: PluginContext, config: ResolvedConfig) {
   const scopeQueue = createScopeQueue();
   const semaphore = createSemaphore(config.dispatch.concurrency);
+  // Executor prompt fallback (conservative, see executor-fallback.ts).
+  const executorFallback = createExecutorFallback(ctx, config);
 
   /** Report a problem without ever letting the logger break the pipeline. */
   function logWarning(message: string): void {
@@ -255,7 +257,7 @@ export function createDispatcher(ctx: PluginContext, config: ResolvedConfig) {
           request: {
             parent: entry.parent,
             cwd: entry.task.cwd ?? entry.cwdFallback,
-            prompt: [{ type: "text", text: entry.task.prompt }],
+            prompt: [{ type: "text", text: entry.promptText }],
             ...(entry.plan.agentPreset !== undefined
               ? { agentPreset: entry.plan.agentPreset }
               : {}),
@@ -293,7 +295,12 @@ export function createDispatcher(ctx: PluginContext, config: ResolvedConfig) {
     const results: DispatchRef[] = [];
 
     for (const item of items) {
-      const plan = planRoute(item.task.kind, config);
+      const routed = planRoute(item.task.kind, config);
+      // Executor prompt fallback: a confirmed host-side preset absence swaps
+      // agentPreset for the packaged persona prefix (file missing → keep
+      // legacy behavior, warned once by the fallback helper).
+      const { plan, promptText } = executorFallback.apply(item.task.kind, routed, item.task.prompt);
+
       const childId = "subagent-" + randomUUID();
       const ref: DispatchRef = {
         task_id: `task-${item.index + 1}`,
@@ -311,6 +318,7 @@ export function createDispatcher(ctx: PluginContext, config: ResolvedConfig) {
         plan,
         childId,
         cwdFallback,
+        promptText,
         ref,
       };
 

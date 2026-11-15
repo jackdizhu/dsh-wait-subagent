@@ -51,4 +51,27 @@ function loadPresetText(name: string, fallback: string, logger?: LoggerLike): st
   return text;
 }
 
-export { loadPresetText };
+/**
+ * Load one `.agent-presets/<name>` file without a fallback: returns
+ * `undefined` when the file is missing or empty, so callers can distinguish
+ * "preset text available" from "degrade to legacy behavior". A successful
+ * read is cached; failures are not, so a file added later is picked up.
+ */
+function tryLoadPresetText(name: string): string | undefined {
+  const cached = cache.get(name);
+  if (cached !== undefined) return cached;
+
+  try {
+    const url = new URL(`../.agent-presets/${name}`, import.meta.url);
+    const raw = readFileSync(fileURLToPath(url), "utf8").trim();
+    if (raw.length > 0) {
+      cache.set(name, raw);
+      return raw;
+    }
+  } catch {
+    // fall through — missing file is a legitimate outcome here
+  }
+  return undefined;
+}
+
+export { loadPresetText, tryLoadPresetText };

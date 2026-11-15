@@ -85,6 +85,7 @@ function makeMock({ children = [], live = [] } = {}) {
   const listeners = new Map();
   const registeredTools = [];
   const liveSet = new Set(live);
+  const startActivationCalls = [];
 
   // One stable live child object per live id: status + steer/followup spies
   // (spy arrays record each call's argument) for the send_to_subagent tests.
@@ -140,11 +141,22 @@ function makeMock({ children = [], live = [] } = {}) {
     },
     subagents: {
       listChildren: async () => children.map((id) => ({ id })),
+      // startActivation spy: records each request so the executor-fallback
+      // tests can assert the exact agentPreset / prompt payload sent.
+      startActivation: async (request) => {
+        startActivationCalls.push(request);
+        return { result: Promise.resolve() };
+      },
     },
-    liveSet,
+    // Default ctx.get: callable but serving nothing (the tools/dispatch tool
+    // reads ctx.get("workingDirectory") on every execute). The executor-
+    // fallback tests treat "service missing" as the fallback trigger; tests
+    // that need a preset service overwrite ctx.get.
+    get: () => undefined,
+    startActivationCalls,
   };
 
-  return { ctx, agent, registeredTools, liveSet, liveAgents };
+  return { ctx, agent, registeredTools, liveSet, liveAgents, startActivationCalls };
 }
 
 /** Let the awaited listChildren continuation (listener attach) finish. */
@@ -653,6 +665,77 @@ async function main() {
     }
   });
 
+  // -- 4b. Executor prompt fallback (dispatch_tasks) ----------------------------
+  // When the host cannot honor the configured executor preset, the execute
+  // route drops agentPreset and prefixes each task prompt with the packaged
+  // zero-decision persona (.agent-presets/subagent-prompt.md).
+
+  await check("dispatch_tasks: no preset service -> agentPreset dropped, persona prefix injected", async () => {
+    const m = makeMock({ children: ["id-a"], live: ["id-a"] }); // ctx.get absent => no preset service
+    plugin.apply(m.ctx);
+    const def = toolByName(m.registeredTools, "dispatch_tasks");
+    const value = await def.execute(
+      { tasks: [{ kind: "execute", label: "edit readme", prompt: "rewrite the README intro", write_scope: ["docs/"] }] },
+      { agent: m.agent, signal: new AbortController().signal },
+    );
+    assert(value.tasks[0].state === "started", `task state is ${value.tasks[0].state}`);
+    await flush();
+    assert(m.startActivationCalls.length === 1, "exactly one startActivation expected");
+    const req = m.startActivationCalls[0];
+    assert(req.request.agentPreset === undefined, `agentPreset must be dropped on fallback, got ${JSON.stringify(req.request.agentPreset)}`);
+    const text = req.request.prompt[0].text;
+    assert(text.includes("零决策执行体"), "the prompt must be prefixed with the packaged executor persona");
+    assert(text.includes("rewrite the README intro"), "the original task prompt must be preserved after the persona");
+    assert(text.indexOf("零决策执行体") < text.indexOf("rewrite the README intro"), "persona must come BEFORE the task prompt");
+  });
+
+  await check("dispatch_tasks: preset service confirms executor exists -> legacy payload (agentPreset kept, no prefix)", async () => {
+    const m = makeMock({ children: ["id-a"], live: ["id-a"] });
+    m.ctx.get = (service) =>
+      service === "agentPresets" ? { get: (name) => ({ id: name }) } : undefined;
+    plugin.apply(m.ctx);
+    const def = toolByName(m.registeredTools, "dispatch_tasks");
+    await def.execute(
+      { tasks: [{ kind: "execute", label: "edit files", prompt: "plain task", write_scope: ["src/"] }] },
+      { agent: m.agent, signal: new AbortController().signal },
+    );
+    await flush();
+    assert(m.startActivationCalls.length === 1, "exactly one startActivation expected");
+    const req = m.startActivationCalls[0];
+    assert(req.request.agentPreset === "executor", `agentPreset must stay "executor", got ${JSON.stringify(req.request.agentPreset)}`);
+    assert(req.request.prompt[0].text === "plain task", "the prompt must be untouched when the preset exists");
+  });
+
+  await check("dispatch_tasks: execute.executorFallback=false -> legacy payload even without a preset service", async () => {
+    const m = makeMock({ children: ["id-a"], live: ["id-a"] });
+    plugin.apply(m.ctx, { execute: { executorFallback: false } });
+    const def = toolByName(m.registeredTools, "dispatch_tasks");
+    await def.execute(
+      { tasks: [{ kind: "execute", label: "edit files", prompt: "untouched task", write_scope: ["src/"] }] },
+      { agent: m.agent, signal: new AbortController().signal },
+    );
+    await flush();
+    assert(m.startActivationCalls.length === 1, "exactly one startActivation expected");
+    const req = m.startActivationCalls[0];
+    assert(req.request.agentPreset === "executor", "agentPreset must stay when the fallback is disabled");
+    assert(req.request.prompt[0].text === "untouched task", "the prompt must be untouched when the fallback is disabled");
+  });
+
+  await check("dispatch_tasks: explore route never gets the persona prefix", async () => {
+    const m = makeMock({ children: ["id-a"], live: ["id-a"] }); // no preset service
+    plugin.apply(m.ctx);
+    const def = toolByName(m.registeredTools, "dispatch_tasks");
+    await def.execute(
+      { tasks: [{ kind: "explore", label: "explore code", prompt: "survey the modules" }] },
+      { agent: m.agent, signal: new AbortController().signal },
+    );
+    await flush();
+    assert(m.startActivationCalls.length === 1, "exactly one startActivation expected");
+    const req = m.startActivationCalls[0];
+    assert(req.request.prompt[0].text === "survey the modules", "explore prompts must never be prefixed");
+    assert(req.agentPreset === undefined, "explore routes carry no agentPreset anyway");
+  });
+
   // -- 5. Task-scheduler dispatch surface: presence, budgets, exports ----------
   // Modules added by the dispatch/guard work. Presence first (src/ sources
   // AND their built lib/ counterparts), then the per-file 400-line budget
@@ -662,6 +745,7 @@ async function main() {
     "config",
     "delegate/write-scope",
     "delegate/dispatch",
+    "delegate/executor-fallback",
     "tools/dispatch",
     "guard/turn-close",
     "presets",
@@ -728,6 +812,29 @@ async function main() {
     assert(text.includes("agentPreset"), "dispatch.ts must carry agentPreset through the execute route");
     assert(text.includes("reasoningEffort"), "dispatch.ts must carry reasoningEffort through the execute route");
     assert(/delivery\s*:\s*"caller"/.test(text), 'dispatch.ts must start children with delivery: "caller"');
+  });
+
+  await check("executor-fallback.ts carries the conservative executor prompt fallback", () => {
+    const text = texts.get("src/delegate/executor-fallback.ts");
+    assert(text.includes("executorFallback"), "executor-fallback.ts must read the execute.executorFallback switch");
+    assert(text.includes("hostHasExecutorPreset"), "executor-fallback.ts must feature-detect the host preset service");
+    assert(text.includes("subagent-prompt.md"), "the fallback persona must come from .agent-presets/subagent-prompt.md");
+    // Conservative-detection policy: an unanswerable probe must keep the
+    // legacy behavior instead of degrading hosts that have the preset.
+    assert(text.includes("keep legacy behavior"), "the probe must document/apply the conservative fallback policy");
+  });
+
+  await check("dispatch.ts wires the executor fallback helper", () => {
+    const text = texts.get("src/delegate/dispatch.ts");
+    assert(text.includes("createExecutorFallback"), "dispatch.ts must wire the executor fallback helper");
+    assert(text.includes("executorFallback.apply"), "dispatch.ts must apply the fallback per task");
+  });
+
+  await check("config.ts defaults: execute.executorFallback true", () => {
+    assert(
+      texts.get("src/config.ts").includes("executorFallback: true"),
+      'config.ts defaults must set execute.executorFallback: true',
+    );
   });
 
   // src/tools/dispatch.ts — the tool definition itself.

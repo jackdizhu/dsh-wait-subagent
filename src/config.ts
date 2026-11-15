@@ -26,14 +26,20 @@ import type { AgentLike, PluginContext } from "./types.js";
 export interface ResolvedConfig {
   gate: string | undefined;
   dispatch: { tool: boolean; concurrency: number };
-  execute: { provider: string; agentPreset: string | undefined; reasoningEffort: string | undefined };
+  execute: {
+    provider: string;
+    agentPreset: string | undefined;
+    reasoningEffort: string | undefined;
+    /** Prefix .agent-presets/subagent-prompt.md when the host lacks the preset. */
+    executorFallback: boolean;
+  };
   explore: { provider: string };
   guard: { enabled: boolean; minSteps: number; requireGoal: boolean };
 }
 
 const DEFAULTS = {
   dispatch: { tool: true, concurrency: 3 },
-  execute: { provider: "spawn", agentPreset: "executor", reasoningEffort: "minimal" },
+  execute: { provider: "spawn", agentPreset: "executor", reasoningEffort: "minimal", executorFallback: true },
   explore: { provider: "fork" },
   guard: { enabled: true, minSteps: 2, requireGoal: true },
 };
@@ -110,6 +116,7 @@ function validateConfig(config: ResolvedConfig): void {
   if (execute.reasoningEffort !== undefined && !REASONING_EFFORTS.includes(execute.reasoningEffort)) {
     throw configError("execute.reasoningEffort", `one of ${REASONING_EFFORTS.join("|")}, or undefined`);
   }
+  assertBoolean("execute.executorFallback", execute.executorFallback);
 
   if (!PROVIDERS.includes(explore.provider)) {
     throw configError("explore.provider", '"spawn" or "fork"');

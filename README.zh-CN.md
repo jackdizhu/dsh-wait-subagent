@@ -219,7 +219,7 @@ npm run test          # tests/verify.mjs（静态断言 + mock 功能测试）+ 
 npm run verify        # build + test 全链路
 ```
 
-模型可见的核心文本外置在 `.agent-presets/`：`main-agent-prompt.md`（主智能体·编排者系统提示词核心版）、`subagent-prompt.md`（创建子智能体·零决策执行体系统提示词）、`guard-turn-close.md`（回合收尾守卫纠正语，运行时按 `import.meta.url` 相对路径加载，缺失时回退到代码内同文）与 `dispatch-rules.md`（派发/投递/等待核心 rules 的最小集合）。全部自包含：无规则文件引用、无宿主占位符、无机器本地绝对路径。
+模型可见的核心文本外置在 `.agent-presets/`：`main-agent-prompt.md`（主智能体·编排者系统提示词核心版）、`subagent-prompt.md`（创建子智能体·零决策执行体系统提示词）、`guard-turn-close.md`（回合收尾守卫纠正语，运行时按 `import.meta.url` 相对路径加载，缺失时回退到代码内同文）与 `dispatch-rules.md`（派发/投递/等待核心 rules 的最小集合）。全部自包含：无规则文件引用、无宿主占位符、无机器本地绝对路径。运行时兜底：宿主缺 `executor` 预设时（探测确认缺失），execute 路由自动以 `subagent-prompt.md` 前置任务简报并省略 agentPreset，可用 `execute.executorFallback: false` 关闭。
 
 ## 发新版
 
