@@ -256,6 +256,8 @@ async function main() {
     ...libJsFiles,
     ".agent-presets/guard-turn-close.md",
     ".agent-presets/dispatch-rules.md",
+    ".agent-presets/main-agent-prompt.md",
+    ".agent-presets/subagent-prompt.md",
     "cordis.patch.yml",
     "package.json",
     "tsconfig.json",
@@ -340,7 +342,12 @@ async function main() {
   });
 
   // -- 2b. .agent-presets ------------------------------------------------------
-  const PRESET_FILES = [".agent-presets/guard-turn-close.md", ".agent-presets/dispatch-rules.md"];
+  const PRESET_FILES = [
+    ".agent-presets/guard-turn-close.md",
+    ".agent-presets/dispatch-rules.md",
+    ".agent-presets/main-agent-prompt.md",
+    ".agent-presets/subagent-prompt.md",
+  ];
   for (const file of PRESET_FILES) {
     await check(`preset exists and is non-empty: ${file}`, () => {
       const p = path.join(root, ...file.split("/"));
@@ -360,6 +367,28 @@ async function main() {
     const text = readFileSync(path.join(root, ".agent-presets", "dispatch-rules.md"), "utf8");
     for (const needle of ["dispatch_tasks", "write_scope", "send_to_subagent", "wait_"]) {
       assert(text.includes(needle), `dispatch-rules.md must mention ${needle}`);
+    }
+  });
+
+  await check("preset main-agent-prompt.md is the self-contained orchestrator prompt", () => {
+    const text = readFileSync(path.join(root, ".agent-presets", "main-agent-prompt.md"), "utf8");
+    for (const needle of ["编排代理", "TURN-CLOSE TRIAD", "dispatch_tasks", "wait_subagent", "send_to_subagent", "get_subagent_status"]) {
+      assert(text.includes(needle), `main-agent-prompt.md must mention ${needle}`);
+    }
+    // Core-prompt policy: no rule-file references, no host-home placeholders,
+    // no template variables — the preset must be self-contained.
+    for (const banned of ["goal-rule.md", "security-rule.md", "<dsh_home>", "{{", ".agent-rules/"]) {
+      assert(!text.includes(banned), `main-agent-prompt.md must stay self-contained (found "${banned}")`);
+    }
+  });
+
+  await check("preset subagent-prompt.md is the zero-decision executor prompt", () => {
+    const text = readFileSync(path.join(root, ".agent-presets", "subagent-prompt.md"), "utf8");
+    for (const needle of ["执行体", "STALL", "DECISION_GAP", "SPEC_CONFLICT", "UNACHIEVABLE", "磁盘绝对路径"]) {
+      assert(text.includes(needle), `subagent-prompt.md must mention ${needle}`);
+    }
+    for (const banned of ["<dsh_home>", "{{", ".agent-rules/"]) {
+      assert(!text.includes(banned), `subagent-prompt.md must stay self-contained (found "${banned}")`);
     }
   });
 

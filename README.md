@@ -223,7 +223,7 @@ npm run test          # tests/verify.mjs (static + mock functional checks) + tes
 npm run verify        # build + test full chain
 ```
 
-The model-facing core texts live in `.agent-presets/`: `guard-turn-close.md` (the turn-close guard correction, loaded at runtime relative to the compiled module via `import.meta.url`, with an identical in-code fallback) and `dispatch-rules.md` (the minimal core rules for dispatch/send/wait). Neither the repo nor the published package may contain any machine-local absolute path.
+The model-facing core texts live in `.agent-presets/`: `main-agent-prompt.md` (the orchestrator main-agent system prompt, core edition), `subagent-prompt.md` (the zero-decision executor subagent system prompt), `guard-turn-close.md` (the turn-close guard correction, loaded at runtime relative to the compiled module via `import.meta.url`, with an identical in-code fallback) and `dispatch-rules.md` (the minimal core rules for dispatch/send/wait). All are self-contained: no rule-file references, no host placeholders, no machine-local absolute paths.
 
 ## Release a new version
 
